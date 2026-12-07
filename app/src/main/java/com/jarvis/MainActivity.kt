@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -37,6 +38,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
     private val prefs by lazy { getSharedPreferences("jarvis", MODE_PRIVATE) }
+    private val serviceIntent by lazy { Intent(this, ListenService::class.java) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -88,6 +90,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             listening = false
             awaitingQuestion = false
             recognizer?.cancel()
+            stopService(serviceIntent)
             button.text = "DÉMARRER L'ÉCOUTE"
             setStatus("EN PAUSE")
         } else {
@@ -95,8 +98,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
                 return
             }
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+            }
             listening = true
             button.text = "ARRÊTER"
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent) else startService(serviceIntent)
             startOne()
         }
     }
@@ -217,6 +225,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        stopService(serviceIntent)
         tts?.shutdown()
         recognizer?.destroy()
         super.onDestroy()
