@@ -1,0 +1,195 @@
+package com.jarvis
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import kotlin.concurrent.thread
+
+class MainActivity : Activity(), TextToSpeech.OnInitListener {
+
+    private val API_URL = "https://jarvis-it57.vercel.app/api/chat"
+    private val ui = Handler(Looper.getMainLooper())
+    private val history = JSONArray()
+    private var listening = false
+    private var awaitingQuestion = false
+    private var ready = false
+    private lateinit var status: TextView
+    private lateinit var button: Button
+    private var tts: TextToSpeech? = null
+    private var recognizer: SpeechRecognizer? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(48, 48, 48, 48)
+            setBackgroundColor(0xFF030A14.toInt())
+        }
+        status = TextView(this).apply {
+            text = "JARVIS prêt"
+            textSize = 22f
+            setTextColor(0xFF00D9FF.toInt())
+            gravity = Gravity.CENTER
+        }
+        button = Button(this).apply {
+            text = "DÉMARRER L'ÉCOUTE"
+            setOnClickListener { toggle() }
+        }
+        layout.addView(status)
+        layout.addView(button)
+        setContentView(layout)
+        tts = TextToSpeech(this, this)
+    }
+
+    override fun onInit(s: Int) {
+        if (s == TextToSpeech.SUCCESS) {
+            tts?.language = Locale.FRENCH
+            tts?.setSpeechRate(0.95f)
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { ui.post { if (listening) startOne() } }
+                override fun onError(id: String?) { ui.post { if (listening) startOne() } }
+            })
+            ready = true
+        }
+    }
+
+    private fun hasMicPermission() =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun toggle() {
+        if (listening) {
+            listening = false
+            awaitingQuestion = false
+            recognizer?.cancel()
+            button.text = "DÉMARRER L'ÉCOUTE"
+            setStatus("EN PAUSE")
+        } else {
+            if (!hasMicPermission()) {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                return
+            }
+            listening = true
+            button.text = "ARRÊTER"
+            startOne()
+        }
+    }
+
+    private fun setStatus(t: String) = runOnUiThread { status.text = t }
+
+    private fun startOne() {
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer?.setRecognitionListener(listener)
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+        }
+        setStatus(if (awaitingQuestion) "JE VOUS ÉCOUTE, MONSIEUR..." else "EN ATTENTE DU MOT « JARVIS »")
+        recognizer?.startListening(intent)
+    }
+
+    private val listener = object : RecognitionListener {
+        override fun onResults(results: Bundle?) {
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+            handle(text.lowercase(Locale.FRENCH))
+        }
+        override fun onError(error: Int) {
+            ui.postDelayed({ if (listening) startOne() }, 800)
+        }
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
+
+    private fun restart() {
+        ui.postDelayed({ if (listening) startOne() }, 300)
+    }
+
+    private fun handle(text: String) {
+        if (text.isBlank()) { restart(); return }
+        if (awaitingQuestion) {
+            awaitingQuestion = false
+            askServer(text)
+            return
+        }
+        if (text.contains("jarvis")) {
+            val question = text.substringAfter("jarvis").trim()
+            if (question.isEmpty()) {
+                awaitingQuestion = true
+                speak("Oui, Monsieur ?")
+            } else {
+                askServer(question)
+            }
+        } else {
+            restart()
+        }
+    }
+
+    private fun askServer(question: String) {
+        setStatus("JARVIS RÉFLÉCHIT...")
+        thread {
+            val reply: String = try {
+                val conn = URL(API_URL).openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("Content-Type", "application/json")
+                conn.doOutput = true
+                conn.connectTimeout = 15000
+                conn.readTimeout = 60000
+                val body = JSONObject().put("message", question).put("history", history).toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val raw = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
+                    .bufferedReader().use { it.readText() }
+                val json = JSONObject(raw)
+                if (json.has("reply")) json.getString("reply")
+                else "Désolé Monsieur, je n'arrive pas à joindre mon cerveau."
+            } catch (e: Exception) {
+                "Désolé Monsieur, je n'ai pas de connexion pour le moment."
+            }
+            history.put(JSONObject().put("role", "user").put("content", question))
+            history.put(JSONObject().put("role", "assistant").put("content", reply))
+            speak(reply)
+        }
+    }
+
+    private fun speak(text: String) {
+        setStatus(text)
+        ui.post { recognizer?.cancel() }
+        if (ready) {
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-" + System.currentTimeMillis())
+        } else {
+            restart()
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        recognizer?.destroy()
+        super.onDestroy()
+    }
+}
