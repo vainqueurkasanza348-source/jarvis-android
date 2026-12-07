@@ -2,7 +2,6 @@ package com.jarvis
 
 import android.Manifest
 import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -12,6 +11,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import android.content.Intent
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -62,9 +63,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onInit(s: Int) {
         if (s == TextToSpeech.SUCCESS) {
-            tts?.language = Locale.FRENCH
-            tts?.setSpeechRate(0.95f)
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            val t = tts ?: return
+            t.language = Locale.FRENCH
+            t.setSpeechRate(0.95f)
+            t.setPitch(1.0f)
+
+            // Choisit la meilleure voix française disponible sur le téléphone
+            val frVoices = t.voices?.filter { it.locale.language == "fr" } ?: emptyList()
+            val best = frVoices.firstOrNull { it.quality >= Voice.QUALITY_HIGH } ?: frVoices.firstOrNull()
+            best?.let { t.voice = it }
+
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
                 override fun onDone(id: String?) { ui.post { if (listening) startOne() } }
                 override fun onError(id: String?) { ui.post { if (listening) startOne() } }
