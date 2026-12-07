@@ -2,6 +2,7 @@ package com.jarvis
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -12,7 +13,6 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
-import android.content.Intent
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
@@ -36,6 +36,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var button: Button
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
+    private val prefs by lazy { getSharedPreferences("jarvis", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,12 +68,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             t.language = Locale.FRENCH
             t.setSpeechRate(0.95f)
             t.setPitch(1.0f)
-
-            // Choisit la meilleure voix française disponible sur le téléphone
             val frVoices = t.voices?.filter { it.locale.language == "fr" } ?: emptyList()
             val best = frVoices.firstOrNull { it.quality >= Voice.QUALITY_HIGH } ?: frVoices.firstOrNull()
             best?.let { t.voice = it }
-
             t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
                 override fun onDone(id: String?) { ui.post { if (listening) startOne() } }
@@ -144,7 +142,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (text.isBlank()) { restart(); return }
         if (awaitingQuestion) {
             awaitingQuestion = false
-            askServer(text)
+            process(text)
             return
         }
         if (text.contains("jarvis")) {
@@ -153,11 +151,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 awaitingQuestion = true
                 speak("Oui, Monsieur ?")
             } else {
-                askServer(question)
+                process(question)
             }
         } else {
             restart()
         }
+    }
+
+    // Gère la mémoire en local, sinon envoie la question à l'IA
+    private fun process(q: String) {
+        val m = Regex("(je m'appelle|mon nom est|appelle-moi)\\s+([\\p{L}'-]+)").find(q)
+        if (m != null) {
+            val p = m.groupValues[2].replaceFirstChar { it.uppercase() }
+            prefs.edit().putString("prenom", p).apply()
+            speak("Très bien, je retiendrai que vous vous appelez $p, Monsieur.")
+            return
+        }
+        if (q.contains("comment je m'appelle")) {
+            val p = prefs.getString("prenom", "") ?: ""
+            speak(if (p.isNotEmpty()) "Vous vous appelez $p, Monsieur." else "Je ne connais pas encore votre prénom, Monsieur.")
+            return
+        }
+        askServer(q)
     }
 
     private fun askServer(question: String) {
@@ -170,7 +185,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 conn.doOutput = true
                 conn.connectTimeout = 15000
                 conn.readTimeout = 60000
-                val body = JSONObject().put("message", question).put("history", history).toString()
+                val memory = JSONObject().put("prenom", prefs.getString("prenom", "") ?: "")
+                val body = JSONObject()
+                    .put("message", question)
+                    .put("history", history)
+                    .put("memory", memory)
+                    .toString()
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val raw = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
                     .bufferedReader().use { it.readText() }
