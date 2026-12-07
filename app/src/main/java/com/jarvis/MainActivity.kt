@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -37,6 +39,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private val API_URL = "https://jarvis-it57.vercel.app/api/chat"
+    private val TTS_URL = "https://jarvis-it57.vercel.app/api/tts"
     private val ui = Handler(Looper.getMainLooper())
     private val history = JSONArray()
     private var listening = false
@@ -46,6 +49,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var button: Button
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
+    private var mediaPlayer: MediaPlayer? = null
     private val prefs by lazy { getSharedPreferences("jarvis", MODE_PRIVATE) }
     private val serviceIntent by lazy { Intent(this, ListenService::class.java) }
 
@@ -99,6 +103,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             listening = false
             awaitingQuestion = false
             recognizer?.cancel()
+            stopPlayer()
             stopService(serviceIntent)
             button.text = "DÉMARRER L'ÉCOUTE"
             setStatus("EN PAUSE")
@@ -406,9 +411,51 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun speak(text: String) {
-        setStatus(text)
-        ui.post { recognizer?.cancel() }
+    // Demande l'audio au serveur (voix naturelle). Renvoie null si ça échoue.
+    private fun fetchAudio(text: String): ByteArray? = try {
+        val conn = URL(TTS_URL).openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.doOutput = true
+        conn.connectTimeout = 15000
+        conn.readTimeout = 30000
+        conn.outputStream.use { it.write(JSONObject().put("text", text).toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode in 200..299) conn.inputStream.use { it.readBytes() } else null
+    } catch (e: Exception) {
+        null
+    }
+
+    // Joue le fichier audio. Renvoie false si la lecture est impossible.
+    private fun playAudio(bytes: ByteArray): Boolean {
+        return try {
+            val file = File(cacheDir, "jarvis.mp3")
+            file.writeBytes(bytes)
+            stopPlayer()
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { onSpoken() }
+                setOnErrorListener { _, _, _ -> onSpoken(); true }
+                prepare()
+                start()
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun stopPlayer() {
+        mediaPlayer?.release()
+        mediaPlayer = null
+    }
+
+    // Appelé quand JARVIS a fini de parler : on réécoute si l'écoute est active
+    private fun onSpoken() {
+        stopPlayer()
+        if (listening) startOne()
+    }
+
+    private fun fallbackSpeak(text: String) {
         if (ready) {
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-" + System.currentTimeMillis())
         } else {
@@ -416,8 +463,21 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun speak(text: String) {
+        setStatus(text)
+        ui.post { recognizer?.cancel() }
+        thread {
+            val bytes = fetchAudio(text)
+            ui.post {
+                val played = bytes != null && playAudio(bytes)
+                if (!played) fallbackSpeak(text)
+            }
+        }
+    }
+
     override fun onDestroy() {
         stopService(serviceIntent)
+        stopPlayer()
         tts?.shutdown()
         recognizer?.destroy()
         super.onDestroy()
