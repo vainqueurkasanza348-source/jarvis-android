@@ -7,10 +7,13 @@ import android.content.pm.PackageManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -26,6 +29,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
 
@@ -72,7 +77,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (s == TextToSpeech.SUCCESS) {
             val t = tts ?: return
             t.language = Locale.FRENCH
-            t.setSpeechRate(0.95f)
+            t.setSpeechRate(prefs.getFloat("vitesse", 0.95f))
             t.setPitch(1.0f)
             val frVoices = t.voices?.filter { it.locale.language == "fr" } ?: emptyList()
             val best = frVoices.firstOrNull { it.quality >= Voice.QUALITY_HIGH } ?: frVoices.firstOrNull()
@@ -186,6 +191,39 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
 
+        // Heure et date
+        if (q.contains("quelle heure")) {
+            speak("Il est ${SimpleDateFormat("HH:mm", Locale.FRENCH).format(Date())}, Monsieur.")
+            return
+        }
+        if (q.contains("quelle date") || q.contains("quel jour")) {
+            speak("Nous sommes le ${SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRENCH).format(Date())}, Monsieur.")
+            return
+        }
+
+        // Volume (avant la musique, pour que « mets le son » ne lance pas une appli)
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        if (Regex("(monte|augmente|hausse|remonte).*(son|volume)").containsMatchIn(q)) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+            speak("Volume augmenté, Monsieur.")
+            return
+        }
+        if (Regex("(baisse|diminue|réduis).*(son|volume)").containsMatchIn(q)) {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+            speak("Volume baissé, Monsieur.")
+            return
+        }
+        if (Regex("(maximum|max).*(son|volume)").containsMatchIn(q)) {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), AudioManager.FLAG_SHOW_UI)
+            speak("Volume au maximum, Monsieur.")
+            return
+        }
+        if (Regex("(coupe|silence|muet).*(son|volume)").containsMatchIn(q)) {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, AudioManager.FLAG_SHOW_UI)
+            speak("Son coupé, Monsieur.")
+            return
+        }
+
         // Lampe du téléphone
         if (Regex("(allume|allumer|active).*(lumière|flash|lampe|torche)").containsMatchIn(q)) {
             speak(if (setTorch(true)) "Lumière allumée, Monsieur." else "Je ne trouve pas la lampe de ce téléphone.")
@@ -196,50 +234,132 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Bluetooth : Android interdit de l'activer directement, on ouvre les réglages
-        if (q.contains("bluetooth")) {
-            speak("J'ouvre les réglages Bluetooth, Monsieur. Vous pouvez l'activer depuis cet écran.")
-            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // Minuteur et rappel (chiffres uniquement, ex. « rappelle-moi dans 10 minutes »)
+        val t = Regex("(minuteur|rappelle|rappel).*?(\\d+)\\s*(seconde|minute|heure)").find(q)
+        if (t != null) {
+            val n = t.groupValues[2].toInt()
+            val secs = n * when (t.groupValues[3]) {
+                "seconde" -> 1
+                "minute" -> 60
+                else -> 3600
+            }
+            val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+                .putExtra(AlarmClock.EXTRA_LENGTH, secs)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, "JARVIS")
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (intent.resolveActivity(packageManager) != null) {
+                speak("Minuteur lancé pour $n ${t.groupValues[3]}, Monsieur.")
+                startActivity(intent)
+            } else {
+                speak("Je ne peux pas créer de minuteur sur ce téléphone, Monsieur.")
+            }
             return
         }
 
-        // Musique : lance la première application de musique installée
-        if (Regex("(mets|met|joue|lance).*(musique|chanson|son)").containsMatchIn(q)) {
-            val musique = listOf(
-                "com.google.android.apps.youtube.music",
-                "com.spotify.music",
-                "com.apple.android.music"
-            ).firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
-            if (musique != null) {
+        // Photo
+        if (Regex("(prends|prendre|fais).*photo").containsMatchIn(q)) {
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            if (intent.resolveActivity(packageManager) != null) {
+                speak("J'ouvre l'appareil photo, Monsieur.")
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } else {
+                speak("Je ne trouve pas d'appareil photo, Monsieur.")
+            }
+            return
+        }
+
+        // Réglages système (Android interdit d'allumer ces fonctions directement, on ouvre l'écran)
+        if (q.contains("bluetooth")) {
+            speak("J'ouvre les réglages Bluetooth, Monsieur.")
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        if (q.contains("wifi") || q.contains("wi-fi")) {
+            speak("J'ouvre les réglages Wi-Fi, Monsieur.")
+            startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        if (q.contains("mode avion")) {
+            speak("J'ouvre les réglages du mode avion, Monsieur.")
+            startActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+
+        // Vitesse de la voix
+        if (q.contains("plus vite")) {
+            changeSpeed(0.15f)
+            speak("Je parle plus vite, Monsieur.")
+            return
+        }
+        if (q.contains("plus lentement")) {
+            changeSpeed(-0.15f)
+            speak("Je parle plus lentement, Monsieur.")
+            return
+        }
+
+        // Musique : première application de musique trouvée sur le téléphone
+        if (Regex("(mets|met|joue|lance).*(musique|chanson)").containsMatchIn(q)) {
+            val pkg = listOf("youtube music", "spotify", "deezer", "musique", "music", "apple music")
+                .firstNotNullOfOrNull { findApp(it) }
+            val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+            if (intent != null) {
                 speak("Je lance la musique, Monsieur.")
-                startActivity(musique.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } else {
                 speak("Je ne trouve pas d'application de musique sur ce téléphone, Monsieur.")
             }
             return
         }
 
-        // Ouverture d'applications précises
-        val apps = mapOf(
-            "whatsapp" to "com.whatsapp",
-            "youtube music" to "com.google.android.apps.youtube.music",
-            "youtube" to "com.google.android.youtube",
-            "spotify" to "com.spotify.music",
-            "gmail" to "com.google.android.gm",
-            "chrome" to "com.android.chrome",
-            "appareil photo" to "com.sec.android.app.camera",
-            "paramètres" to "com.android.settings"
-        )
-        if (q.contains("ouvre") || q.contains("ouvrir")) {
-            for ((nom, pkg) in apps) {
-                if (q.contains(nom)) {
-                    openApp(nom, pkg)
-                    return
-                }
+        // Ouverture de n'importe quelle application installée
+        if (Regex("(ouvre|ouvrir|lance|lancer)\\s").containsMatchIn(q)) {
+            val name = extractAppName(q)
+            if (name != null) {
+                openAppByName(name)
+                return
             }
         }
 
         askServer(q)
+    }
+
+    // Extrait le nom de l'application dans « ouvre WhatsApp », « ouvre le MetaTrader »…
+    private fun extractAppName(q: String): String? {
+        val m = Regex("(ouvre|ouvrir|lance|lancer)\\s+(?:l'|le |la |les |l )?(.+)").find(q) ?: return null
+        return m.groupValues[2]
+            .replace(Regex("\\b(s'il te plaît|s'il vous plaît|stp|application|appli|moi)\\b"), "")
+            .trim()
+            .ifEmpty { null }
+    }
+
+    // Liste les applications lançables et renvoie le nom du paquet correspondant
+    private fun findApp(name: String): String? {
+        val n = name.trim().lowercase(Locale.FRENCH)
+        if (n.length < 2) return null
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(intent, 0).map {
+            it.loadLabel(packageManager).toString().lowercase(Locale.FRENCH) to it.activityInfo.packageName
+        }
+        return (apps.firstOrNull { it.first == n }
+            ?: apps.firstOrNull { it.first.contains(n) }
+            ?: apps.firstOrNull { n.contains(it.first) && it.first.length >= 3 })?.second
+    }
+
+    private fun openAppByName(name: String) {
+        val pkg = findApp(name)
+        val intent = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
+        if (intent != null) {
+            speak("J'ouvre ${name.replaceFirstChar { it.uppercase() }}, Monsieur.")
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else {
+            speak("Je ne trouve pas $name sur ce téléphone, Monsieur.")
+        }
+    }
+
+    private fun changeSpeed(delta: Float) {
+        val nouvelle = (prefs.getFloat("vitesse", 0.95f) + delta).coerceIn(0.5f, 2.0f)
+        prefs.edit().putFloat("vitesse", nouvelle).apply()
+        tts?.setSpeechRate(nouvelle)
     }
 
     private fun setTorch(on: Boolean): Boolean {
@@ -252,16 +372,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             true
         } catch (e: CameraAccessException) {
             false
-        }
-    }
-
-    private fun openApp(nom: String, pkg: String) {
-        val intent = packageManager.getLaunchIntentForPackage(pkg)
-        if (intent != null) {
-            speak("J'ouvre $nom, Monsieur.")
-            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        } else {
-            speak("Je ne trouve pas $nom sur ce téléphone, Monsieur.")
         }
     }
 
