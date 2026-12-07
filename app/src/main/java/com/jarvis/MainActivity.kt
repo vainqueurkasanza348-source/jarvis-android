@@ -4,10 +4,14 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -166,8 +170,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // Gère la mémoire en local, sinon envoie la question à l'IA
+    // Commandes locales d'abord, puis l'IA si rien ne correspond
     private fun process(q: String) {
+        // Mémoire du prénom
         val m = Regex("(je m'appelle|mon nom est|appelle-moi)\\s+([\\p{L}'-]+)").find(q)
         if (m != null) {
             val p = m.groupValues[2].replaceFirstChar { it.uppercase() }
@@ -180,7 +185,84 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             speak(if (p.isNotEmpty()) "Vous vous appelez $p, Monsieur." else "Je ne connais pas encore votre prénom, Monsieur.")
             return
         }
+
+        // Lampe du téléphone
+        if (Regex("(allume|allumer|active).*(lumière|flash|lampe|torche)").containsMatchIn(q)) {
+            speak(if (setTorch(true)) "Lumière allumée, Monsieur." else "Je ne trouve pas la lampe de ce téléphone.")
+            return
+        }
+        if (Regex("(éteins|éteindre|coupe|désactive).*(lumière|flash|lampe|torche)").containsMatchIn(q)) {
+            speak(if (setTorch(false)) "Lumière éteinte, Monsieur." else "Je ne trouve pas la lampe de ce téléphone.")
+            return
+        }
+
+        // Bluetooth : Android interdit de l'activer directement, on ouvre les réglages
+        if (q.contains("bluetooth")) {
+            speak("J'ouvre les réglages Bluetooth, Monsieur. Vous pouvez l'activer depuis cet écran.")
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+
+        // Musique : lance la première application de musique installée
+        if (Regex("(mets|met|joue|lance).*(musique|chanson|son)").containsMatchIn(q)) {
+            val musique = listOf(
+                "com.google.android.apps.youtube.music",
+                "com.spotify.music",
+                "com.apple.android.music"
+            ).firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
+            if (musique != null) {
+                speak("Je lance la musique, Monsieur.")
+                startActivity(musique.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } else {
+                speak("Je ne trouve pas d'application de musique sur ce téléphone, Monsieur.")
+            }
+            return
+        }
+
+        // Ouverture d'applications précises
+        val apps = mapOf(
+            "whatsapp" to "com.whatsapp",
+            "youtube music" to "com.google.android.apps.youtube.music",
+            "youtube" to "com.google.android.youtube",
+            "spotify" to "com.spotify.music",
+            "gmail" to "com.google.android.gm",
+            "chrome" to "com.android.chrome",
+            "appareil photo" to "com.sec.android.app.camera",
+            "paramètres" to "com.android.settings"
+        )
+        if (q.contains("ouvre") || q.contains("ouvrir")) {
+            for ((nom, pkg) in apps) {
+                if (q.contains(nom)) {
+                    openApp(nom, pkg)
+                    return
+                }
+            }
+        }
+
         askServer(q)
+    }
+
+    private fun setTorch(on: Boolean): Boolean {
+        return try {
+            val cm = getSystemService(CAMERA_SERVICE) as CameraManager
+            val id = cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return false
+            cm.setTorchMode(id, on)
+            true
+        } catch (e: CameraAccessException) {
+            false
+        }
+    }
+
+    private fun openApp(nom: String, pkg: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+        if (intent != null) {
+            speak("J'ouvre $nom, Monsieur.")
+            startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else {
+            speak("Je ne trouve pas $nom sur ce téléphone, Monsieur.")
+        }
     }
 
     private fun askServer(question: String) {
