@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -23,8 +24,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.view.Gravity
+import android.webkit.WebView
 import android.widget.Button
-import android.widget.LinearLayout
+import android.widget.FrameLayout
 import android.widget.TextView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,6 +47,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var listening = false
     private var awaitingQuestion = false
     private var ready = false
+    private lateinit var web: WebView
     private lateinit var status: TextView
     private lateinit var button: Button
     private var tts: TextToSpeech? = null
@@ -55,26 +58,53 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(48, 48, 48, 48)
-            setBackgroundColor(0xFF030A14.toInt())
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(0xFF050B16.toInt())
         }
+
+        // Animation de l'agent (fichier app/src/main/assets/jarvis_anim.html)
+        web = WebView(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.javaScriptEnabled = true
+            loadUrl("file:///android_asset/jarvis_anim.html")
+        }
+        root.addView(
+            web,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+
         status = TextView(this).apply {
             text = "JARVIS prêt"
-            textSize = 22f
+            textSize = 18f
             setTextColor(0xFF00D9FF.toInt())
             gravity = Gravity.CENTER
+            setPadding(24, 96, 24, 0)
         }
+        root.addView(
+            status,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        )
+
         button = Button(this).apply {
             text = "DÉMARRER L'ÉCOUTE"
             setOnClickListener { toggle() }
         }
-        layout.addView(status)
-        layout.addView(button)
-        setContentView(layout)
+        root.addView(
+            button,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = 96 }
+        )
+
+        setContentView(root)
         tts = TextToSpeech(this, this)
+    }
+
+    // Change l'état visuel de l'agent : idle, listening, thinking, speaking
+    private fun setAgent(state: String) {
+        ui.post { web.evaluateJavascript("setState('$state')", null) }
     }
 
     override fun onInit(s: Int) {
@@ -107,6 +137,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             stopService(serviceIntent)
             button.text = "DÉMARRER L'ÉCOUTE"
             setStatus("EN PAUSE")
+            setAgent("idle")
         } else {
             if (!hasMicPermission()) {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
@@ -136,6 +167,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         }
         setStatus(if (awaitingQuestion) "JE VOUS ÉCOUTE, MONSIEUR..." else "EN ATTENTE DU MOT « JARVIS »")
+        setAgent(if (awaitingQuestion) "listening" else "idle")
         recognizer?.startListening(intent)
     }
 
@@ -382,6 +414,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun askServer(question: String) {
         setStatus("JARVIS RÉFLÉCHIT...")
+        setAgent("thinking")
         thread {
             val reply: String = try {
                 val conn = URL(API_URL).openConnection() as HttpURLConnection
@@ -452,11 +485,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     // Appelé quand JARVIS a fini de parler : on réécoute si l'écoute est active
     private fun onSpoken() {
         stopPlayer()
-        if (listening) startOne()
+        if (listening) startOne() else setAgent("idle")
     }
 
     private fun fallbackSpeak(text: String) {
         if (ready) {
+            setAgent("speaking")
             tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis-" + System.currentTimeMillis())
         } else {
             restart()
@@ -465,6 +499,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String) {
         setStatus(text)
+        setAgent("speaking")
         ui.post { recognizer?.cancel() }
         thread {
             val bytes = fetchAudio(text)
@@ -480,6 +515,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         stopPlayer()
         tts?.shutdown()
         recognizer?.destroy()
+        web.destroy()
         super.onDestroy()
     }
 }
